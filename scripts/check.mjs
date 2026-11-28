@@ -1,6 +1,13 @@
 import assert from "node:assert/strict"
 import { apply, name } from "../index.js"
 
+// The checks fire the shim's handlers, which start the engine with this process's environment.
+// A developer shell configured for HydraDB must not reach them, or the engine sends real
+// requests with the developer's key.
+for (const key of Object.keys(process.env)) {
+  if (/^HYDRA(DB)?_/.test(key)) delete process.env[key]
+}
+
 /** Minimal Cordis-shaped stub that records listener registrations. */
 function fakeCtx(config = {}) {
   const handlers = new Map()
