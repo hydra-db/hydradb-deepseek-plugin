@@ -116,7 +116,7 @@ const WRITE_TOOL = /write|edit|create|save|apply/i
  */
 export function apply(ctx, config = {}) {
   ctx.on("agent/created", () => {
-    engine.start("session-sync-hook", "{}", { lane: "files", env: engineEnv(config) })
+    engine.start("session-sync-hook", "{}", { env: engineEnv(config) })
   })
 
   ctx.on("agent/pre-step", async (payload, next) => {
@@ -143,10 +143,7 @@ export function apply(ctx, config = {}) {
     if (WRITE_TOOL.test(toolName)) {
       const args = exec?.arguments ?? exec?.args ?? {}
       const file = args.file_path ?? args.path ?? args.file
-      engine.start("post-tool-use", JSON.stringify({ tool_input: { file_path: file } }), {
-        lane: "files",
-        env: engineEnv(config),
-      })
+      engine.start("post-tool-use", JSON.stringify({ tool_input: { file_path: file } }), { env: engineEnv(config) })
     }
     return next()
   })

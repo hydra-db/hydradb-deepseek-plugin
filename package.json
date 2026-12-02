@@ -40,6 +40,7 @@
     "skills",
     "scripts",
     "tests/openapi-query.test.mjs",
+    "tests/engine.test.mjs",
     "hydradb-api-info",
     "config.example.json",
     ".hydradb-plugin.json.example",
