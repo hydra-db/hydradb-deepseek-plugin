@@ -87,6 +87,11 @@ Tested against DeepSeek Harness (`dsh`) 0.2.0-rc.2: the bundle installs via
 cleanly. A live `dsh headless` turn (OpenRouter provider) answered a question
 from HydraDB memory recalled and injected through `agent/pre-step`.
 
+## HydraDB API
+
+The plugin calls the HydraDB v2 API. For the API reference, see
+[docs.hydradb.com/api-reference/v2](https://docs.hydradb.com/api-reference/v2).
+
 ## License
 
 [Apache 2.0](LICENSE) - Copyright (c) 2026 HydraDB
