@@ -1,9 +1,8 @@
-import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { createEngineRunner } from "./scripts/lib/engine-runner.mjs"
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
-const RUNNER = path.join(ROOT, "scripts", "run-plugin.sh")
 
 /** Cordis plugin name registered with the DeepSeek Harness loader. */
 export const name = "hydradb"
@@ -26,21 +25,14 @@ function engineEnv(config = {}) {
 }
 
 /**
- * Run one shared-engine subcommand over stdin and return its raw stdout.
- * @param {string} subcommand - engine verb (user-prompt-submit, post-tool-use, stop, session-sync-hook).
- * @param {string} stdin - JSON payload piped to the engine.
- * @param {Record<string, unknown>} config - plugin config forwarded as env.
- * @returns {string} the engine's stdout, or empty string on failure.
+ * The shared HydraDB engine, started without blocking the harness: recall is awaited (with a
+ * time limit), capture and sync run in the background. One session's recall and capture run in
+ * order; other sessions are not held up.
  */
-function runEngine(subcommand, stdin, config) {
-  const res = spawnSync("bash", [RUNNER, subcommand], {
-    input: stdin ?? "",
-    encoding: "utf8",
-    timeout: 30000,
-    env: engineEnv(config),
-  })
-  return res.stdout ?? ""
-}
+const engine = createEngineRunner()
+const turnLane = (sessionId) => `turn:${sessionId}`
+/** A prompt whose recall time ran out is still recorded for its turn's capture, without recall. */
+const SKIP_RECALL = { HYDRADB_AUTO_RECALL: "false" }
 
 /**
  * Extract the recalled context string from the engine's hook stdout.
@@ -126,7 +118,7 @@ const WRITE_TOOL = /write|edit|create|save|apply/i
  */
 export function apply(ctx, config = {}) {
   ctx.on("agent/created", () => {
-    runEngine("session-sync-hook", "{}", config)
+    engine.start("session-sync-hook", "{}", { env: engineEnv(config) })
   })
 
   ctx.on("agent/pre-step", async (payload, next) => {
@@ -138,7 +130,11 @@ export function apply(ctx, config = {}) {
     if (!prompt) return decision
     const sessionId = payload.agent?.sessionId ?? payload.agent?.id ?? "dsh"
     const recalled = parseContext(
-      runEngine("user-prompt-submit", JSON.stringify({ session_id: String(sessionId), prompt }), config)
+      await engine.run("user-prompt-submit", JSON.stringify({ session_id: String(sessionId), prompt }), {
+        lane: turnLane(String(sessionId)),
+        env: engineEnv(config),
+        late: SKIP_RECALL,
+      })
     )
     if (!recalled) return decision
     const contextMessage = await makeContextMessage(recalled)
@@ -150,7 +146,7 @@ export function apply(ctx, config = {}) {
     if (WRITE_TOOL.test(toolName)) {
       const args = exec?.arguments ?? exec?.args ?? {}
       const file = args.file_path ?? args.path ?? args.file
-      runEngine("post-tool-use", JSON.stringify({ tool_input: { file_path: file } }), config)
+      engine.start("post-tool-use", JSON.stringify({ tool_input: { file_path: file } }), { env: engineEnv(config) })
     }
     return next()
   })
@@ -162,10 +158,9 @@ export function apply(ctx, config = {}) {
     const messages = event?.messages ?? session?.messages ?? event?.data?.messages ?? []
     const assistant = event?.message ?? event?.response ?? lastAssistantMessage(messages)
     const sessionId = session?.sessionId ?? session?.id ?? "dsh"
-    runEngine(
-      "stop",
-      JSON.stringify({ session_id: String(sessionId), last_assistant_message: assistant }),
-      config
-    )
+    engine.start("stop", JSON.stringify({ session_id: String(sessionId), last_assistant_message: assistant }), {
+      lane: turnLane(String(sessionId)),
+      env: engineEnv(config),
+    })
   })
 }

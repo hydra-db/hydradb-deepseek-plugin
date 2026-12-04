@@ -1,6 +1,6 @@
 {
   "name": "dsh-hydradb",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Persistent long-term memory for the DeepSeek Harness (dsh) via HydraDB: prompt-time recall, workspace sync, and turn capture over the harness Cordis seams.",
   "author": "HydraDB <support@hydradb.com>",
   "license": "Apache-2.0",
@@ -40,6 +40,7 @@
     "skills",
     "scripts",
     "tests/openapi-query.test.mjs",
+    "tests/engine.test.mjs",
     "config.example.json",
     ".hydradb-plugin.json.example",
     "CONTRACT.md",
@@ -65,7 +66,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "check": "node scripts/check-runner.mjs && node --test tests/openapi-query.test.mjs && node --test e2e/simulated.test.mjs",
+    "check": "node scripts/check-runner.mjs && node --test tests/openapi-query.test.mjs && node --test e2e/simulated.test.mjs && node --test tests/engine.test.mjs",
     "test:e2e": "node --test e2e/live.test.mjs",
     "e2e:record": "node e2e/record.mjs",
     "build:vendor": "node scripts/build-vendor.mjs",
