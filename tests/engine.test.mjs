@@ -920,6 +920,8 @@ const NO_KEY_CHOICE = [
   "1. Hosted HydraDB (recommended):",
   "No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable",
   "With an account: get an API key at https://dashboard.hydradb.com/keys",
+  "Then give this plugin the key and database: it does not read .env.local or .env, where setup writes them.",
+  'Put them in .hydradb-plugin.local.json (keep it out of git) as {"apiKey": "<HYDRADB_API_KEY>", "tenantId": "<HYDRADB_DATABASE>"}, or set HYDRADB_API_KEY and HYDRADB_DATABASE and restart DeepSeek Harness.',
   "2. Local dev mode (free, no account):",
   'pip install "selfgraph[mcp]" && selfgraph install'
 ];
@@ -929,8 +931,7 @@ function assertNoKeyChoice(text) {
   const at = NO_KEY_CHOICE.map((want) => lines.indexOf(want));
   assert.ok(!at.includes(-1), `missing a line in:\n${text}`);
   assert.deepEqual(at, [...at].sort((a, b) => a - b), "hosted comes before local");
-  assert.match(text, /does not read those files/);
-  assert.doesNotMatch(text, /A later release/);
+  assert.doesNotMatch(text, /later release/);
 }
 
 test("with no API key, session start, query and doctor print the hosted-first setup choice", async () => {
@@ -966,6 +967,18 @@ test("with an API key but no database, the short not-configured message stays", 
 
   const doctorJson = await runHook("doctor", { cwd, env, args: ["--json"] });
   assert.equal(JSON.parse(doctorJson.stdout).nextSteps, undefined);
+});
+
+test("the config file the no-key choice names, filled in as it says, configures the plugin", async () => {
+  const cwd = tempDir("nokey-local-ws");
+  fs.writeFileSync(
+    path.join(cwd, ".hydradb-plugin.local.json"),
+    JSON.stringify({ apiKey: "test-key", tenantId: "test-db" })
+  );
+  const start = await runHook("session-start", { cwd, env: { CLAUDE_PLUGIN_DATA: tempDir("nokey-local-data") } });
+  const context = JSON.parse(start.stdout).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(context, /not configured/);
+  assert.match(context, /HydraDB is active/);
 });
 
 // ---- bootstrap ---------------------------------------------------------------------------
