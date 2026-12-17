@@ -918,7 +918,8 @@ test("the not-configured message names HYDRADB_DATABASE, not the deprecated name
 const NO_KEY_CHOICE = [
   "No API key configured. Choose one option:",
   "1. Hosted HydraDB (recommended):",
-  "Get an API key: https://dashboard.hydradb.com/keys",
+  "No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable",
+  "With an account: get an API key at https://dashboard.hydradb.com/keys",
   "2. Local dev mode (free, no account):",
   'pip install "selfgraph[mcp]" && selfgraph install'
 ];
@@ -928,6 +929,8 @@ function assertNoKeyChoice(text) {
   const at = NO_KEY_CHOICE.map((want) => lines.indexOf(want));
   assert.ok(!at.includes(-1), `missing a line in:\n${text}`);
   assert.deepEqual(at, [...at].sort((a, b) => a - b), "hosted comes before local");
+  assert.match(text, /does not read those files/);
+  assert.doesNotMatch(text, /A later release/);
 }
 
 test("with no API key, session start, query and doctor print the hosted-first setup choice", async () => {
@@ -963,13 +966,6 @@ test("with an API key but no database, the short not-configured message stays", 
 
   const doctorJson = await runHook("doctor", { cwd, env, args: ["--json"] });
   assert.equal(JSON.parse(doctorJson.stdout).nextSteps, undefined);
-});
-
-test("the instant hosted setup, once set, is the first hosted step", async () => {
-  const { noApiKeyMessage } = await import(pathToFileURL(path.join(ROOT, "scripts", "lib", "config.mjs")).href);
-  assert.doesNotMatch(noApiKeyMessage(), /no sign-up/);
-  const lines = noApiKeyMessage("hydradb claim").split("\n");
-  assert.equal(lines[lines.indexOf("1. Hosted HydraDB (recommended):") + 1], "   Start now, no sign-up: hydradb claim");
 });
 
 // ---- bootstrap ---------------------------------------------------------------------------
