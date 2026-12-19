@@ -906,7 +906,11 @@ test("HYDRADB_API_KEY and HYDRADB_DATABASE alone configure the plugin", async ()
 });
 
 test("the not-configured message names HYDRADB_DATABASE, not the deprecated name", async () => {
-  const result = await runHook("session-start", { cwd: tempDir("unset-ws"), env: { CLAUDE_PLUGIN_DATA: tempDir("unset-data") } });
+  // With no key the setup choice prints setup commands and names no variable, so set a key only.
+  const result = await runHook("session-start", {
+    cwd: tempDir("unset-ws"),
+    env: { HYDRADB_API_KEY: "test-key", CLAUDE_PLUGIN_DATA: tempDir("unset-data") }
+  });
   const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
   assert.match(context, /not configured/);
   assert.match(context, /HYDRADB_DATABASE/);
@@ -918,12 +922,11 @@ test("the not-configured message names HYDRADB_DATABASE, not the deprecated name
 const NO_KEY_CHOICE = [
   "No API key configured. Choose one option:",
   "1. Hosted HydraDB (recommended):",
-  "No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable",
-  "With an account: get an API key at https://dashboard.hydradb.com/keys",
-  "Then give this plugin the key and database: it does not read .env.local or .env, where setup writes them.",
-  'Put them in .hydradb-plugin.local.json (keep it out of git) as {"apiKey": "<HYDRADB_API_KEY>", "tenantId": "<HYDRADB_DATABASE>"}, or set HYDRADB_API_KEY and HYDRADB_DATABASE and restart DeepSeek Harness.',
+  "No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable --plugin",
+  "The database is free for 30 days. Claim it to keep it.",
+  "With an account: npx -y @hydradb/setup@latest init --agent generic --account --plugin",
   "2. Local dev mode (free, no account):",
-  'pip install "selfgraph[mcp]" && selfgraph install'
+  'pip install "selfgraph[mcp,kuzu]" && selfgraph install'
 ];
 
 function assertNoKeyChoice(text) {
@@ -969,7 +972,7 @@ test("with an API key but no database, the short not-configured message stays", 
   assert.equal(JSON.parse(doctorJson.stdout).nextSteps, undefined);
 });
 
-test("the config file the no-key choice names, filled in as it says, configures the plugin", async () => {
+test("the key file that setup --plugin writes configures the plugin", async () => {
   const cwd = tempDir("nokey-local-ws");
   fs.writeFileSync(
     path.join(cwd, ".hydradb-plugin.local.json"),
