@@ -8,5 +8,8 @@ export const HOST = Object.freeze({
   source: "deepseek-plugin",
   // The legacy environment prefix this host's users set (CONTRACT §1), read after HYDRADB_*.
   // Empty when the host has none.
-  envPrefix: "HYDRA_DEEPSEEK"
+  envPrefix: "HYDRA_DEEPSEEK",
+  // The `--agent` id for `npx @hydradb/setup init`, printed in the no-API-key setup choice.
+  // "generic" where the setup tool has no id for this host.
+  setupAgent: "generic"
 });
