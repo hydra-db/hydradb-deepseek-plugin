@@ -23,10 +23,11 @@ const KINDS = {
       fire: {
         "agent/created": async () => handlers["agent/created"]({ id: "agent" }),
         "agent/pre-step": async (data) => {
-          const messages = user(data.prompt);
-          const decision = await handlers["agent/pre-step"]({ agent: { id: data.sessionId }, messages, turn: 0, step: 0 }, async () => ({ kind: "enter", messages }));
-          const added = decision.messages.length - messages.length;
-          return { kind: decision.kind, kept: decision.messages.slice(added).every((message, i) => message === messages[i]), context: added > 0 ? textOf(decision.messages[0]) : "" };
+          const messages = data.messages ?? user(data.prompt);
+          const downstream = [...messages, ...(data.contextMessages ?? [])];
+          const decision = await handlers["agent/pre-step"]({ agent: { id: "agent", session: { id: data.sessionId } }, messages, turn: 0, step: 0 }, async () => ({ kind: "enter", messages: downstream }));
+          const added = decision.messages.length - downstream.length;
+          return { kind: decision.kind, kept: decision.messages.slice(added).every((message, i) => message === downstream[i]), context: added > 0 ? textOf(decision.messages[0]) : "" };
         },
         "tools/post-execute": async (data) => ({
           next: await handlers["tools/post-execute"]({ tool: { name: "write_file" }, arguments: { file_path: data.filePath } }, { ok: true }, async () => "next")

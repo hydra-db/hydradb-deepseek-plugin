@@ -74,11 +74,34 @@ want synced workspace knowledge to auto-recall.
 - The shared skills provide manual `query` / `ingest` / `doctor` / `setup` /
   `last-recall` actions; the contract's canonical slash form is `/hydradb-query`,
   `/hydradb-ingest`, `/hydradb-list`, `/hydradb-inspect`, `/hydradb-delete`.
+- Recall uses HydraDB's complete, redacted `llm_prompt` when available. For
+  example, a release decision found only in the server's related facts stays
+  available alongside the full text of its retrieved notes.
+- Use plain `query` in the harness Bash tool. It fits complete results into the
+  local runner's resolved stdout limit (64,000 bytes by default) and the
+  harness's separate model-facing tool result limit when configured. When results
+  do not fit, it reports the omission and saves the complete safe text in the
+  plugin's private project data directory. Use the harness `read` tool in line
+  ranges on the file named in the block. Long lines are folded to at most 1,800
+  characters. For complete recall, keep `tool-fs.readMaxLineLength` at 1,800 or
+  higher (the harness default is 2,000). A lower setting can truncate individual
+  lines even when you page through the file. Files older than a week are cleaned
+  up on subsequent overflow.
+- For scripts, `query --json` keeps the structured results and adds the full
+  `<hydradb-context>` block as `additionalContext` when there is context.
+  The structured `chunks[].text` previews remain limited to 1,200 characters.
 
 ## Configuration
 
 Config keys, environment overrides, and capture/search/ingest modes are identical
 to the other HydraDB plugins - see `config.example.json` and `CONTRACT.md`.
+`maxContextChars` (or `HYDRADB_MAX_CONTEXT_CHARS`) optionally limits prompt-time
+recall. With no override, the pre-step message is not subject to the Bash tool's
+limit. Remove any old `maxContextChars` value if you want full prompt-time recall.
+In profiles that load the skills from disk, point `skill-filesystem.customSkillDirs`
+at the installed plugin's `skills` directory. If a profile does not provide the
+managed `DSH_HYDRADB_PLUGIN_ROOT` shell variable, set `CLAUDE_PLUGIN_ROOT` to the
+plugin directory for the recall skills.
 
 ## Verified
 

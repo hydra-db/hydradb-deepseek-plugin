@@ -44,7 +44,7 @@ function parseContext(out) {
     try {
       const parsed = JSON.parse(line)
       const ctx = parsed?.hookSpecificOutput?.additionalContext ?? parsed?.additional_context
-      if (ctx) return ctx
+      if (typeof ctx === "string" && ctx) return ctx
     } catch {
       continue
     }
@@ -66,7 +66,7 @@ function lastAssistantMessage(messages = []) {
 function lastUserText(messages = []) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
-    if (m?.source?.kind && m.source.kind !== "user") continue
+    if ((m?.source?.kind ?? m?.role) !== "user") continue
     const text = (m?.content ?? [])
       .filter((b) => b?.type === "text" && typeof b.text === "string")
       .map((b) => b.text)
@@ -117,6 +117,32 @@ const WRITE_TOOL = /write|edit|create|save|apply/i
  * @param {Record<string, unknown>} [config] - resolved plugin config (Cordis passes it as the second argument).
  */
 export function apply(ctx, config = {}) {
+  ctx.inject?.(["shellEnv", "shell", "loader"], (scope) => {
+    scope.shellEnv.register({
+      name: "hydradb",
+      variables: {
+        DSH_HYDRADB_PLUGIN_ROOT: { description: "Installed HydraDB plugin directory" },
+        DSH_HYDRADB_OUTPUT_BYTES: { description: "Resolved local Bash stdout limit, in bytes" },
+        DSH_HYDRADB_OUTPUT_CHARS: { description: "Character budget for Bash results sent to the model" },
+      },
+      resolve() {
+        const env = { DSH_HYDRADB_PLUGIN_ROOT: ROOT }
+        try {
+          const bytes = Math.floor(scope.shell.resolve({ command: ":" }).stdoutMaxBytes)
+          if (Number.isSafeInteger(bytes) && bytes > 0) env.DSH_HYDRADB_OUTPUT_BYTES = String(bytes)
+        } catch {}
+        const spill = [...(scope.loader.entries?.() ?? [])].find((entry) =>
+          entry.options.name === "@deepseek-ai/dsh-spill-policy" && !entry.options.disabled && entry.fiber?.uid != null
+        )
+        const tokens = spill?.fiber.effectiveConfig?.maxInlineTokens ?? spill?.options.config?.maxInlineTokens
+        if (Number.isSafeInteger(tokens) && tokens > 0 && Number.isSafeInteger(4 * tokens)) {
+          env.DSH_HYDRADB_OUTPUT_CHARS = String(4 * tokens - Math.min(tokens, 512))
+        }
+        return env
+      },
+    })
+  })
+
   ctx.on("agent/created", () => {
     engine.start("session-sync-hook", "{}", { env: engineEnv(config) })
   })
@@ -128,7 +154,7 @@ export function apply(ctx, config = {}) {
     // user-authored text; continuation steps (tool results) carry none.
     const prompt = lastUserText(payload.messages)
     if (!prompt) return decision
-    const sessionId = payload.agent?.sessionId ?? payload.agent?.id ?? "dsh"
+    const sessionId = payload.agent?.sessionId ?? payload.agent?.session?.id ?? payload.agent?.id ?? "dsh"
     const recalled = parseContext(
       await engine.run("user-prompt-submit", JSON.stringify({ session_id: String(sessionId), prompt }), {
         lane: turnLane(String(sessionId)),

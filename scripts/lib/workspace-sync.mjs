@@ -58,7 +58,8 @@ function likelySensitive(relPath) {
     lowered.endsWith(".cer") ||
     lowered.endsWith(".p12") ||
     lowered.endsWith(".pfx") ||
-    lowered.includes(".env")
+    lowered.includes(".env") ||
+    /^hydradb-recall-[0-9a-f-]{36}\.txt$/.test(path.posix.basename(lowered))
   );
 }
 

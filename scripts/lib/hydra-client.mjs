@@ -1,5 +1,6 @@
 import { createHydraWrapper, classifyIngestion } from "./hydra/index.mjs";
-import { chunkCutMarker, redactSecrets, truncateMarked, unwrapAppKnowledgeEnvelope } from "./sanitize.mjs";
+import { fullChunkText, serverResultStarts } from "./context-format.mjs";
+import { chunkCutMarker, normalizeText, redactPartialPrivateKey, redactPrivateKeyBlocks, redactSecrets, truncateMarked, unwrapAppKnowledgeEnvelope } from "./sanitize.mjs";
 
 const DEFAULT_API_BASE = "https://api.hydradb.com";
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
@@ -124,7 +125,7 @@ function extractChunkRelations(chunk) {
 // names without treating ordinary words such as tokenizer as credentials.
 const compactCredentialAliases = new Set(
   ["", "access", "refresh", "auth", "authentication", "bearer", "id", "session", "api", "client", "service", "user", "app", "oauth", "db", "database"]
-    .flatMap((prefix) => ["password", "token", "secret", "apikey", "authorization", "cookie", "privatekey"]
+    .flatMap((prefix) => ["password", "passwd", "pwd", "token", "secret", "apikey", "accesskey", "authorization", "cookie", "privatekey", "credential", "credentials"]
       .flatMap((suffix) => [prefix + suffix, prefix + suffix + "value", prefix + suffix + "header"]))
 );
 
@@ -139,17 +140,40 @@ function isCredentialKey(key) {
   const tail = parts.slice(-3).join("_");
   const pair = parts.slice(-2).join("_");
   return compactCredentialAliases.has(parts.at(-1)) ||
-    ["password", "secret", "token", "cookie", "authorization", "apikey", "privatekey"].includes(parts.at(-1)) ||
-    ["api_key", "private_key", "secret_key"].includes(pair) || tail === "secret_access_key";
+    ["password", "passwd", "pwd", "secret", "token", "cookie", "authorization", "credential", "credentials"].includes(parts.at(-1)) ||
+    ["api_key", "access_key", "private_key", "secret_key"].includes(pair) || tail === "secret_access_key";
+}
+
+const BOLD_LABEL = /(\*\*|__)([a-z][ a-z0-9_.\\/-]{0,95})(?:[:=]\1|\1[ \t]*[:=])[ \t]*/gi;
+
+function redactBoldFields(line) {
+  const fields = [...line.matchAll(BOLD_LABEL)];
+  if (!fields.some((field) => isCredentialKey(field[2]))) return line;
+  return line.slice(0, fields[0].index) + fields.map((field, index) => {
+    const value = line.slice(field.index + field[0].length, fields[index + 1]?.index);
+    if (!isCredentialKey(field[2])) return field[0] + value;
+    return "[REDACTED:credential-field]" + (value.match(/[ \t]*(?:[·|][ \t]*)?$/)?.[0] ?? "");
+  }).join("");
+}
+
+function redactRecallText(text, table) {
+  const input = normalizeText(text);
+  const normalized = table || input.includes("|") ? redactPromptTables(input, table) : input;
+  const safe = normalized.includes("**") || normalized.includes("__")
+    ? normalized.split("\n").map((line) => line.trimStart().startsWith("|")
+      ? line.split(/(?<!\\)\|/).map(redactBoldFields).join("|")
+      : redactBoldFields(line)).join("\n")
+    : normalized;
+  return redactPartialPrivateKey(redactSecrets(safe));
 }
 
 // Preserve structured response extensions without bypassing secret redaction.
 function redactStructured(value) {
-  if (typeof value === "string") return redactSecrets(value);
+  if (typeof value === "string") return redactRecallText(value);
   if (Array.isArray(value)) return value.map(redactStructured);
   if (value && typeof value === "object") return Object.fromEntries(
     Object.entries(value).map(([key, entry]) => [
-      key,
+      redactSecrets(key),
       isCredentialKey(key)
         ? "[REDACTED]"
         : redactStructured(entry)
@@ -160,7 +184,7 @@ function redactStructured(value) {
 
 function sanitizeNode(node) {
   if (typeof node === "string") {
-    return { name: trimText(redactSecrets(node), 120) };
+    return { name: trimText(redactRecallText(node), 120) };
   }
 
   if (!node || typeof node !== "object") {
@@ -168,7 +192,7 @@ function sanitizeNode(node) {
   }
 
   return {
-    name: trimText(redactSecrets(node.name || node.label || node.id || ""), 120),
+    name: trimText(redactRecallText(node.name || node.label || node.id || ""), 120),
     ...Object.fromEntries(["database", "collection", "source_id", "read_status"]
       .filter((key) => node[key] != null).map((key) => [key, redactStructured(node[key])]))
   };
@@ -176,7 +200,7 @@ function sanitizeNode(node) {
 
 function sanitizeRelation(relation) {
   if (typeof relation === "string") {
-    return { canonical_predicate: trimText(redactSecrets(relation), 80) };
+    return { canonical_predicate: trimText(redactRecallText(relation), 80) };
   }
 
   if (!relation || typeof relation !== "object") {
@@ -185,16 +209,16 @@ function sanitizeRelation(relation) {
 
   return {
     canonical_predicate: trimText(
-      redactSecrets(
+      redactRecallText(
         relation.canonical_predicate || relation.predicate || relation.label || relation.type || ""
       ),
       80
     ),
     ...Object.fromEntries(["database", "collection", "source_id", "read_status"]
       .filter((key) => relation[key] != null).map((key) => [key, redactStructured(relation[key])])),
-    context: trimText(redactSecrets(relation.context || relation.description || ""), 180),
+    context: trimText(redactRecallText(relation.context || relation.description || ""), 180),
     temporal_details: trimText(
-      redactSecrets(relation.temporal_details || relation.time || ""),
+      redactRecallText(relation.temporal_details || relation.time || ""),
       80
     )
   };
@@ -214,7 +238,7 @@ function sanitizeTriplet(triplet) {
 
 function sanitizePath(path) {
   if (typeof path === "string") {
-    return trimText(redactSecrets(path), 160);
+    return trimText(redactRecallText(path), 160);
   }
 
   if (!path || typeof path !== "object") {
@@ -226,7 +250,7 @@ function sanitizePath(path) {
     : [];
 
   if (!triplets.length) {
-    const label = trimText(redactSecrets(path.path || path.label || ""), 160);
+    const label = trimText(redactRecallText(path.path || path.label || ""), 160);
     return label || null;
   }
 
@@ -286,11 +310,11 @@ function sanitizeAdditionalContextMap(value) {
         }
 
         const sourceTitle = trimText(
-          redactSecrets(entry.source_title || entry.title || entry.document_title || ""),
+          redactRecallText(entry.source_title || entry.title || entry.document_title || ""),
           120
         );
         const chunkContent = trimText(
-          redactSecrets(
+          redactRecallText(
             unwrapAppKnowledgeEnvelope(
               entry.chunk_content ||
                 entry.chunk_text ||
@@ -332,10 +356,10 @@ function extractQueryPaths(response) {
   return paths
     .map((entry) => {
       if (typeof entry === "string") {
-        return trimText(redactSecrets(entry), 160);
+        return trimText(redactRecallText(entry), 160);
       }
       if (entry && typeof entry === "object") {
-        return trimText(redactSecrets(entry.path || entry.label || JSON.stringify(entry)), 160);
+        return trimText(redactRecallText(entry.path || entry.label || JSON.stringify(redactStructured(entry))), 160);
       }
       return "";
     })
@@ -361,14 +385,16 @@ function extractDetailedQueryPaths(response) {
 // out; `textLength` is the stored text's length, so a later, smaller cut can count from it.
 const CHUNK_TEXT_CHARS = 1200;
 
-function normalizeChunk(chunk) {
-  const stored = redactSecrets(extractChunkText(chunk)).trim();
-  const sourceId = chunk?.source_id || chunk?.id || "";
+function normalizeChunk(chunk, table) {
+  const stored = redactRecallText(extractChunkText(chunk), table).trim();
+  const rawId = chunk?.source_id || chunk?.id || "";
+  const sourceId = typeof rawId === "string" ? redactSecrets(rawId) : rawId;
   return {
-    title: trimText(redactSecrets(extractChunkTitle(chunk)), 120),
-    sourceTitle: trimText(redactSecrets(extractChunkTitle(chunk)), 120),
+    title: trimText(redactRecallText(extractChunkTitle(chunk)), 120),
+    sourceTitle: trimText(redactRecallText(extractChunkTitle(chunk)), 120),
     text: truncateMarked(stored, CHUNK_TEXT_CHARS, (_omitted, kept) => chunkCutMarker(stored.length, kept.length, sourceId)),
     textLength: stored.length,
+    [fullChunkText]: stored,
     score:
       typeof chunk?.relevancy_score === "number"
         ? chunk.relevancy_score
@@ -384,9 +410,66 @@ function normalizeChunk(chunk) {
       trimText(redactSecrets(entry), 120)
     ),
     relations: extractChunkRelations(chunk).map((entry) =>
-      trimText(redactSecrets(entry), 120)
+      trimText(redactRecallText(entry), 120)
     )
   };
+}
+
+function unwrapWorkspaceLine(line) {
+  try {
+    const { url, content } = JSON.parse(line);
+    if (typeof url === "string" && url.startsWith("hydradb://workspace/") && typeof content?.text === "string") return content.text;
+  } catch {}
+  return line;
+}
+
+const MARKDOWN_TABLE = /^([^\n]*\|[^\n]*)\n([ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*)((?:\n[^\n]*\|[^\n]*)*)$/gm;
+const tableCells = (row) => row.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/);
+const cellText = (cell) => cell.trim().replace(/\\([\\|_*`])/g, "$1");
+
+function redactPromptTables(text, table) {
+  const cellValues = (value) => value == null ? [] : typeof value === "object"
+    ? Object.values(value).flatMap(cellValues) : [String(value)].filter(Boolean);
+  const values = new Set((Array.isArray(table?.records) ? table.records : []).flatMap((record) =>
+    Object.entries(record ?? {}).flatMap(([key, value]) => isCredentialKey(key) ? cellValues(value) : [])
+  ));
+  const masked = text.replace(MARKDOWN_TABLE, (markdown, header, divider, rows) => {
+    const columns = new Set();
+    tableCells(header).forEach((cell, index) => {
+      if (isCredentialKey(cellText(cell).replace(/[*`]/g, "").replace(/\s*\([^()]*\)\s*$/, ""))) columns.add(index);
+    });
+    const cells = rows ? rows.slice(1).split("\n").map(tableCells) : [];
+    for (const row of cells) row.forEach((cell, index) => {
+      if (values.has(cellText(cell).replace(/^`|`$/g, ""))) columns.add(index);
+    });
+    if (!columns.size || !cells.length) return markdown;
+    return [header, divider, ...cells.map((row) =>
+      `|${row.map((cell, index) => columns.has(index) ? " [REDACTED] " : cell).join("|")}|`
+    )].join("\n");
+  });
+  if (!values.size) return masked;
+  const maskValues = (section, knownTable) =>
+    [...values].filter((value) => knownTable || (value.length > 2 && !/^(?:\d+|true|false|null|undefined)$/i.test(value)))
+      .sort((a, b) => b.length - a.length).reduce((body, value) => {
+      if (!body.includes(value)) return body;
+      const literal = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return body.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${literal}(?![\\p{L}\\p{N}_])`, "gu"), "[REDACTED]");
+    }, section);
+  const withoutValues = masked.replace(/^## Table query\b[^\n]*(?:\n(?!## )[^\n]*)*/gm, (section) => maskValues(section, true));
+  return maskValues(withoutValues, false);
+}
+
+function normalizeLlmPrompt(response, chunks) {
+  if (typeof response?.llm_prompt !== "string") return "";
+  const text = redactPromptTables(
+    normalizeText(response.llm_prompt).trim().replace(/^\{.*"hydradb:\/\/workspace\/.*\}$/gm, unwrapWorkspaceLine),
+    response.tabular_data
+  );
+  const starts = (value) => serverResultStarts(value, chunks).map(({ offset }) => offset).filter(Boolean);
+  const originalStarts = starts(text);
+  const complete = redactPrivateKeyBlocks(text, (start, end) => !originalStarts.some((offset) => start < offset && offset < end));
+  const boundaries = [0, ...starts(complete)];
+  return boundaries.map((start, i) => redactRecallText(complete.slice(start, boundaries[i + 1]))).join("");
 }
 
 // Reads the historical snake_case retrieval shape. Its input already arrives
@@ -398,7 +481,7 @@ export function normalizeRetrievalResponse(response) {
   const rawChunks = response?.chunks || response?.results || response?.context || [];
   const chunks = Array.isArray(rawChunks)
     ? rawChunks
-        .map((chunk) => normalizeChunk(chunk))
+        .map((chunk) => normalizeChunk(chunk, response?.tabular_data))
         .filter((chunk) => chunk.text)
     : [];
 
@@ -415,6 +498,7 @@ export function normalizeRetrievalResponse(response) {
 
   return {
     chunks,
+    ...(typeof response?.llm_prompt === "string" ? { llmPrompt: normalizeLlmPrompt(response, chunks) } : {}),
     ...(response?.tabular_data != null ? { tabularData: redactStructured(response.tabular_data) } : {}),
     ...(response?.temporal_facts != null ? { temporalFacts: redactStructured(response.temporal_facts) } : {}),
     ...(response?.warnings != null ? { warnings: redactStructured(response.warnings) } : {}),

@@ -1,16 +1,20 @@
 ---
 name: query
-description: Query HydraDB in the configured search mode. Use to inspect what HydraDB knows: memories, workspace knowledge, or both.
+description: Query HydraDB for memories, workspace knowledge, or both in the configured search mode.
 disable-model-invocation: true
-allowed-tools: Bash(node *)
+allowed-tools: Read, Bash(node *)
 argument-hint: "<query>"
 ---
 
-Run bounded retrieval for the provided query:
+Run plain `query` with the user's search text as one safely quoted argument. Replace
+the example search below with that text:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/plugin.mjs" query --json "$ARGUMENTS"
+node "${DSH_HYDRADB_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:?Set the HydraDB plugin root}}/scripts/plugin.mjs" query 'release approval rule'
 ```
 
-Summarize the strongest matches from whichever backends are active in the configured `searchMode`. If nothing matches, say that clearly and suggest one refined follow-up query. Never print raw secret values even if retrieved content contains them.
-
+Use the `<hydradb-context>` block as reference material. If it reports omitted
+results and names a file, use Read on that file in line ranges before summarizing.
+Do not use `--json` from Bash for this skill. It is for scripts and can exceed
+the harness's shell output limit. If there are no matches, say so; report any
+search failure or partial-result warning separately.
