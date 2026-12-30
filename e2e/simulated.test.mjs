@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, test } from "node:test";
 
@@ -124,8 +125,10 @@ const DRIVERS = [
     async outcome(sb, run) {
       assertCommandBounded(run);
       assert.equal(run.code, 0);
-      const errors = /^errors: (.*)$/m.exec(run.stdout)?.[1] || "";
-      return { failure: errors, found: /^Memories:\n- none$/m.test(run.stdout) ? 0 : 1 };
+      const failure = /^note: recall was unavailable \((.*)\)$/m.exec(run.stdout)?.[1] || "";
+      const empty = run.stdout === "No results found for this query.\n";
+      if (!failure && !empty) assert.match(run.stdout, /^<hydradb-context>\n/);
+      return { failure, found: failure || empty ? 0 : 1 };
     }
   },
   {
@@ -417,6 +420,55 @@ describe("every hook and command against good answers", { concurrency: 8 }, () =
     );
   }
 
+  for (const size of [900, 1700]) {
+    test(`12 x ${size} characters reach the model on every recall path`, async () =>
+      isolated("full-recall", { HYDRADB_MAX_MEMORY_RESULTS: "12" }, async ({ sim, sb }) => {
+        const decision = "The approval rule is QUARTZ-73.";
+        const chunks = Array.from({ length: 12 }, (_, i) => {
+          const id = `note-${i + 1}`;
+          const tail = ` FINAL-MARKER-${i + 1}`;
+          return { id, title: `Decision ${i + 1}`, chunk_content: "x".repeat(size - tail.length) + tail };
+        });
+        const prompt = "How was the release approved?";
+        const rendered = [
+          `# Instructions\n\nThis is the response markdown for the query: ${prompt}`,
+          "## Results\n\nThe chunks retrieved for this query, ranked by relevance to it.",
+          ...chunks.map((chunk, i) => `### ${i + 1}. ${chunk.title}\n- **Relevance:** 0.70\n- **Id:** ${chunk.id}\n\n**Original content:**\n${chunk.chunk_content}`),
+          `## Related facts\n\nFacts from the knowledge graph that connect entities in the results.\n\n${decision}`
+        ].join("\n\n");
+        sim.setQueryData("memory", { chunks, llm_prompt: rendered });
+        const data = { sessionId: "full-recall", prompt, contextMessages: [{ role: "developer", content: [{ type: "text", text: "Downstream context." }] }] };
+        const [hook, adapter, plain, json, alias] = await Promise.all([
+          runHook(sb, "user-prompt-submit", hookInput.userPromptSubmit(sb, "full-hook", prompt)),
+          runAdapter(sb, [{ fire: "agent/pre-step", data }]),
+          sb.run(["query", prompt]),
+          sb.run(["query", "--json", prompt]),
+          sb.run(["recall", prompt])
+        ]);
+        const payload = parseStdoutJson(json.stdout);
+        const contexts = {
+          hook: hookContext(parseStdoutJson(hook.stdout)),
+          adapter: adapter.output.steps[0].result.context,
+          plain: plain.stdout.trimEnd(),
+          json: payload.additionalContext,
+          recall: alias.stdout.trimEnd()
+        };
+        const summary = Object.fromEntries(Object.entries(contexts).map(([name, context]) => [name, [
+          context?.length || 0, context?.includes(decision) || false,
+          / FINAL-MARKER-1(?:\n|$)/.test(context || ""), / FINAL-MARKER-12(?:\n|$)/.test(context || "")
+        ]]));
+        for (const [surface, context] of Object.entries(contexts)) {
+          assert.ok(context?.includes(rendered), `${surface} lost part of llm_prompt; [length, decision, first tail, last tail]: ${JSON.stringify(summary)}`);
+          assert.match(context, /^<hydradb-context>\n[\s\S]*\n<\/hydradb-context>$/);
+        }
+        assert.equal(payload.memory.chunks.length, 12);
+        assert.ok(payload.memory.chunks.every((chunk) => chunk.text.length <= 1200));
+        assert.equal(adapter.output.steps[0].result.kept, true);
+        assert.ok(sim.requests.every((request) => request.json?.max_results === 12));
+      })
+    );
+  }
+
   test("recall output carries stored text whole when it is under the caps", async () =>
     isolated("whole", {}, async ({ sim, sb }) => {
       const stored = Array.from({ length: 6 }, (_, i) => `Fact ${i + 1}: the ledger service rotates its signing certificate on the first Monday of each quarter.`).join(" ");
@@ -424,19 +476,104 @@ describe("every hook and command against good answers", { concurrency: 8 }, () =
       sim.setQueryChunks("memory", [{ ...recorded, chunk_content: stored, extra_context_ids: null }]);
       const json = parseStdoutJson((await sb.run(["query", "--json", "ledger certificate"])).stdout);
       assert.equal(json.memory.chunks[0].text, stored, "query --json changed the stored text");
+      const titled = `Chunk 1\nSource: ${recorded.source_title}\n${stored}\n`;
+      assert.ok(json.additionalContext.includes(titled));
       const text = (await sb.run(["query", "ledger certificate"])).stdout;
-      assert.ok(text.includes(`: ${stored}\n`), "query changed the stored text");
+      assert.ok(text.includes(titled), "query changed the title or stored text");
       const hook = await runHook(sb, "user-prompt-submit", hookInput.userPromptSubmit(sb, "w1", "When does the ledger certificate rotate?"));
       assertHookContract("user-prompt-submit", hook);
-      assert.ok(hookContext(parseStdoutJson(hook.stdout)).includes(`\n${stored}\n`), "the injected context changed the stored text");
+      assert.ok(hookContext(parseStdoutJson(hook.stdout)).includes(titled), "the injected context changed the title or stored text");
+    })
+  );
+
+  test("plain query fits both shell ceilings and writes a complete private copy", async () =>
+    isolated("shell-recall", { HYDRADB_MAX_MEMORY_RESULTS: "12" }, async ({ sim, sb }) => {
+      const chunks = Array.from({ length: 12 }, (_, i) => ({
+        id: `n${i + 1}`,
+        chunk_content: `Beginning ${i + 1}\n${"台".repeat(2500)}\nEND-NOTE-${i + 1}`
+      }));
+      sim.setQueryData("memory", { chunks, llm_prompt: chunks.map((chunk, i) =>
+        `### ${i + 1}. Note ${i + 1}\n- **Relevance:** 0.71\n- **Id:** ${chunk.id}\n\n**Original content:**\n${chunk.chunk_content}`
+      ).join("\n\n") });
+      const standalone = await sb.run(["query", "notes"]);
+      assert.ok(Buffer.byteLength(standalone.stdout) > 64000);
+      assert.match(standalone.stdout, /^END-NOTE-12$/m);
+      assert.doesNotMatch(standalone.stdout, /\[omitted:/);
+      for (const [env, bytes, chars, shown] of [
+        [{ DSH_SHELL: "1" }, 64000, Infinity, 8],
+        [{ DSH_HYDRADB_OUTPUT_BYTES: "12000", DSH_HYDRADB_OUTPUT_CHARS: "8000" }, 12000, 8000, 1],
+        [{ DSH_HYDRADB_OUTPUT_BYTES: "64000", DSH_HYDRADB_OUTPUT_CHARS: "7500" }, 64000, 7500, 2]
+      ]) {
+        const run = await sb.run(["query", "notes"], { env });
+        assert.equal(run.code, 0, run.stderr);
+        assert.ok(Buffer.byteLength(run.stdout) <= bytes && run.stdout.length <= chars);
+        assert.deepEqual([...run.stdout.matchAll(/^END-NOTE-(\d+)$/gm)].map((match) => +match[1]), Array.from({ length: shown }, (_, i) => i + 1));
+        assert.equal([...run.stdout.matchAll(/^Beginning /gm)].length, shown, "all visible results must be complete");
+        const disclosure = /\[omitted: (\d+) of 12 results; read the full safe recall at ("[^"]+")\]/.exec(run.stdout);
+        assert.equal(Number(disclosure?.[1]), 12 - shown);
+        const file = JSON.parse(disclosure[2]);
+        assert.equal(path.dirname(file), path.join(sb.dataDir, "recall"));
+        if (process.platform !== "win32") {
+          assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+          assert.equal((await fs.stat(path.dirname(file))).mode & 0o777, 0o700);
+        }
+        const whole = await fs.readFile(file, "utf8");
+        assert.match(whole, /^END-NOTE-12$/m);
+        assert.equal([...whole.matchAll(/台/g)].length, 12 * 2500);
+        assert.ok(whole.split("\n").every((line) => line.length <= 1800), "Read must be able to page through long lines");
+      }
+    })
+  );
+
+  test("overflow never trusts a transcript or an existing symlink in the data directory", async () =>
+    isolated("recall-link", { HYDRADB_MAX_CONTEXT_CHARS: "512" }, async ({ sim, sb }) => {
+      const outside = path.join(sb.base, "other");
+      await fs.mkdir(outside);
+      await fs.symlink(outside, path.join(sb.dataDir, "recall"), "dir");
+      const transcript = await sb.writeFile("other-session.jsonl", "unchanged");
+      sim.setQueryData("memory", {
+        chunks: [],
+        llm_prompt: "An unsplittable response ".repeat(1000)
+      });
+      const input = { ...hookInput.userPromptSubmit(sb, "test-session", "notes"), transcript_path: transcript };
+      const run = await runHook(sb, "user-prompt-submit", input);
+      assertHookContract("user-prompt-submit", run);
+      const block = hookContext(parseStdoutJson(run.stdout));
+      assert.match(block, /\[omitted: 1 other part; query HydraDB for the rest\]/);
+      assert.doesNotMatch(block, /read the full|An unsplittable response/);
+      assert.deepEqual(await fs.readdir(outside), []);
+      assert.equal(await fs.readFile(transcript, "utf8"), "unchanged");
+    })
+  );
+
+  test("invalid recall limits are reported instead of silently becoming unlimited", async () =>
+    isolated("bad-recall-limit", { HYDRADB_MAX_CONTEXT_CHARS: "not-a-number" }, async ({ sim, sb }) => {
+      sim.setQueryData("memory", { chunks: [], llm_prompt: "A full answer ".repeat(1000) });
+      const status = parseStdoutJson((await sb.run(["status", "--json"])).stdout);
+      assert.ok(status.errors.includes("maxContextChars must be a number"));
+      const hook = await runHook(sb, "user-prompt-submit", hookInput.userPromptSubmit(sb, "test-session", "notes"));
+      const context = hookContext(parseStdoutJson(hook.stdout));
+      assert.ok(context.length <= 7000);
+      assert.match(context, /invalid recall configuration \(maxContextChars must be a number\)/);
+      assert.match(context, /\[omitted:/);
+      await sb.writeFile(".hydradb-plugin.json", JSON.stringify({ maxContextChars: 512 }));
+      const env = { HYDRADB_MAX_CONTEXT_CHARS: " " };
+      const configured = parseStdoutJson((await sb.run(["status", "--json"], { env })).stdout);
+      assert.equal(configured.resolvedConfig.maxContextChars, 512);
+      const bounded = await runHook(sb, "user-prompt-submit", hookInput.userPromptSubmit(sb, "test-session", "notes"), { env });
+      const block = hookContext(parseStdoutJson(bounded.stdout));
+      assert.ok(block.length <= 512);
+      assert.match(block, /\[omitted:/);
+      assert.doesNotMatch(block, /invalid recall configuration/);
     })
   );
 
   test("recall output marks what the caps cut", async () =>
     isolated("caps", { HYDRADB_MAX_CONTEXT_CHARS: "1200" }, async ({ sim, sb }) => {
       const stored = Array.from({ length: 40 }, (_, i) => `Step ${i + 1} of the ledger cutover was verified.`).join(" ");
+      const short = "The ledger team reviewed the plan on Monday.";
       const [recorded] = FIXTURES.families.query.ok_memory.body.data.chunks;
-      const chunks = [1, 2, 3].map((n) => ({ ...recorded, id: `memory-${n}`, chunk_uuid: `memory-${n}_chunk`, chunk_content: stored, extra_context_ids: null }));
+      const chunks = [1, 2, 3].map((n) => ({ ...recorded, id: `memory-${n}`, title: `Ledger note ${n}`, chunk_uuid: `memory-${n}_chunk`, chunk_content: n === 2 ? short : stored, extra_context_ids: null }));
       sim.setQueryChunks("memory", chunks);
       const marker = (text) => /^([\s\S]*) \[truncated: (\d+) more characters; source (\S+)\]$/.exec(text);
 
@@ -452,10 +589,16 @@ describe("every hook and command against good answers", { concurrency: 8 }, () =
       assertHookContract("user-prompt-submit", hook);
       const context = hookContext(parseStdoutJson(hook.stdout));
       assert.ok(context.length <= 1200, `block is ${context.length} characters`);
-      const chunkCut = /\[truncated: (\d+) more characters; source memory-1\]/.exec(context);
-      assert.ok(chunkCut, "the 700 character chunk cap cut the note and the block does not say so");
-      // Chunk 2 is cut by the block cap and chunk 3 never starts.
-      assert.match(context, /\nChunk 2\n[\s\S]* \[truncated: \d+ more characters, 1 more result not shown; query HydraDB for the rest\]\n<\/hydradb-context>$/);
+      assert.ok(context.includes(`Chunk 2\nSource: Ledger note 2\n${short}\n`));
+      assert.doesNotMatch(context, /Chunk [13]\n|Step 1 of the ledger cutover/);
+      const disclosure = /\[omitted: 2 of 3 results; read the full safe recall at ("[^"]+")\]/.exec(context);
+      assert.ok(disclosure, "the block must report omitted results and provide a file");
+      const file = JSON.parse(disclosure[1]);
+      assert.equal(path.dirname(file), path.join(sb.dataDir, "recall"));
+      const whole = await fs.readFile(file, "utf8");
+      assert.ok(whole.includes(`Chunk 1\nSource: Ledger note 1\n${stored}\n`));
+      assert.ok(whole.includes(`Chunk 3\nSource: Ledger note 3\n${stored}\n`));
+      if (process.platform !== "win32") assert.equal((await fs.stat(path.join(sb.dataDir, "state.json"))).mode & 0o777, 0o600);
     })
   );
 
@@ -489,6 +632,19 @@ describe("adapter handlers", { skip: HOST.adapter ? false : "this host loads no 
     isolated("adapter-list", {}, async ({ sb }) => {
       const { output } = await runAdapter(sb, []);
       assert.deepEqual([...output.registered].sort(), registrations.map(([name]) => name).sort());
+    })
+  );
+
+  test("developer and continuation messages alone cannot trigger recall", async () =>
+    isolated("adapter-non-user", {}, async ({ sim, sb }) => {
+      const messages = [
+        { role: "developer", content: [{ type: "text", text: "Context generated by the host." }] },
+        { role: "user", source: { kind: "tool-result" }, content: [{ type: "text", text: "Previous tool output." }] }
+      ];
+      const { output } = await runAdapter(sb, [{ fire: "agent/pre-step", data: { sessionId: "continued", messages } }]);
+      assert.deepEqual(output.steps[0].spawned, []);
+      assert.deepEqual(output.steps[0].result, { kind: "enter", kept: true, context: "" });
+      assert.equal(sim.count("query"), 0);
     })
   );
 

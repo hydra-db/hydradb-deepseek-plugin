@@ -111,6 +111,15 @@ function describeChunks(json) {
   return JSON.stringify([...json.memory.chunks, ...json.knowledge.chunks].map((chunk) => [chunk.sourceId, chunk.text.slice(0, 70)]));
 }
 
+function assertTitledRecall(context, title, text) {
+  assert.match(context, /^<hydradb-context>\n[\s\S]+\n<\/hydradb-context>\n?$/);
+  const matches = context.split(/\n(?=### R?\d+\. |Chunk \d+\nSource: )/).filter((part) =>
+    /^(?:### R?\d+\. |Chunk \d+\nSource: )(.+)\n/.exec(part)?.[1] === title
+  );
+  assert.ok(matches.length, `recall did not include the exact title ${title}`);
+  assert.ok(matches.some((part) => part.includes(`\n${text}\n`)), "the titled result did not include the stored note whole");
+}
+
 async function poll(what, check, { timeoutMs = 90000, intervalMs = 3000 } = {}) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -311,10 +320,12 @@ scenario("query.memory", { covers: ["cmd:query"] }, async () => {
   assert.deepEqual(payload.errors, []);
   const chunk = assertRecalledWhole(payload, seed.ids.noteByText[TEXT.note], TEXT.note);
   assert.equal(chunk.title, NOTE_TITLE);
+  assertTitledRecall(payload.additionalContext, NOTE_TITLE, TEXT.note);
 
   const text = await notes.run(["query", `payments release rule ${token("pay")}`]);
   assert.equal(text.code, 0, text.stderr);
-  assert.ok(text.stdout.includes(`- ${NOTE_TITLE}: ${TEXT.note}\n`), "the human output does not show the stored note whole");
+  assertNoKey(text);
+  assertTitledRecall(text.stdout, NOTE_TITLE, TEXT.note);
 });
 
 for (const alias of ["search", "recall"]) {
@@ -353,9 +364,7 @@ scenario("recall.inject", { covers: hookKeys("user-prompt-submit") }, async () =
   assertHookContract("user-prompt-submit", result);
   assertNoKey(result);
   const context = hookContext(parseStdoutJson(result.stdout));
-  assert.match(context, /^<hydradb-context>/);
-  assert.ok(context.includes(`Source: ${NOTE_TITLE}\n${TEXT.note}\n`), "the injected context does not carry the stored note whole");
-  assert.ok(context.length <= 7000);
+  assertTitledRecall(context, NOTE_TITLE, TEXT.note);
 });
 
 scenario("last_recall.output", { covers: ["cmd:last-recall"] }, async () => {
@@ -396,11 +405,7 @@ scenario("recall.caps.chunk", {}, async () => {
   const result = await runHook(notes, "user-prompt-submit", hookInput.userPromptSubmit(notes, `${SESSION_ID}-c`, `Summarise the ledger cutover incident review ${token("inc")}`));
   assertHookContract("user-prompt-submit", result);
   const context = hookContext(parseStdoutJson(result.stdout));
-  assert.ok(context.includes(TEXT.long.slice(0, 300)), "the long note was not injected");
-  assert.ok(
-    context.includes(TEXT.long) || /truncated|omitted|characters? (cut|dropped)|more in hydradb/i.test(context),
-    "the 700 character chunk cap cut the stored note and the block does not say so"
-  );
+  assert.ok(context.includes(TEXT.long), "the long note was not injected whole");
 });
 
 scenario("recall.caps.block", {}, async () => {
@@ -415,7 +420,7 @@ scenario("recall.caps.block", {}, async () => {
   const context = hookContext(parseStdoutJson(result.stdout));
   assert.ok(context.length <= 1200, `block is ${context.length} characters`);
   const lastRecall = parseStdoutJson((await notes.run(["last-recall", "--json"])).stdout);
-  const shown = (context.match(/^Chunk \d+$/gm) || []).length;
+  const shown = (context.match(/^(?:Chunk \d+$|### R?\d+\. )/gm) || []).length;
   assert.ok(lastRecall.memoryCount > shown, "the block cap did not cut anything; the scenario needs more recalled text");
   assert.match(context, /truncated|omitted|more results|\d+ more/i, `the block shows ${shown} of ${lastRecall.memoryCount} recalled chunks and does not say so`);
 });

@@ -413,8 +413,8 @@ async function mergeAndWrite(dataDir, statePath, state, removedFilePaths) {
   }
   next.lastSessionId = next.lastSessionId || "";
 
-  const tempPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tempPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  const tempPath = `${statePath}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(tempPath, `${JSON.stringify(next, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   await fs.rename(tempPath, statePath);
   // What this writer just saved is its new baseline.
   loadedSnapshots.set(state, snapshotOf(state));
