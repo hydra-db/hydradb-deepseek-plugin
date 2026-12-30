@@ -492,13 +492,19 @@ describe("every hook and command against good answers", { concurrency: 8 }, () =
         id: `n${i + 1}`,
         chunk_content: `Beginning ${i + 1}\n${"台".repeat(2500)}\nEND-NOTE-${i + 1}`
       }));
-      sim.setQueryData("memory", { chunks, llm_prompt: chunks.map((chunk, i) =>
+      const results = chunks.map((chunk, i) =>
         `### ${i + 1}. Note ${i + 1}\n- **Relevance:** 0.71\n- **Id:** ${chunk.id}\n\n**Original content:**\n${chunk.chunk_content}`
-      ).join("\n\n") });
+      ).join("\n\n");
+      sim.setQueryData("memory", {
+        chunks,
+        llm_prompt: `${results}\n\n## Table query\n\nAnswers from searching the connected table.\n\n| bearer_token | status |\n| --- | --- |\n| recall-fixture-token | verified |\n\n## Related facts\n\nFacts from the knowledge graph.\n\nOld alias recall-fixture-token; status verified.`,
+        tabular_data: { records: [{ bearer_token: "recall-fixture-token", status: "verified" }] }
+      });
       const standalone = await sb.run(["query", "notes"]);
       assert.ok(Buffer.byteLength(standalone.stdout) > 64000);
       assert.match(standalone.stdout, /^END-NOTE-12$/m);
-      assert.doesNotMatch(standalone.stdout, /\[omitted:/);
+      assert.match(standalone.stdout, /Old alias \[REDACTED\]; status verified\./);
+      assert.doesNotMatch(standalone.stdout, /\[omitted:|recall-fixture-token/);
       for (const [env, bytes, chars, shown] of [
         [{ DSH_SHELL: "1" }, 64000, Infinity, 8],
         [{ DSH_HYDRADB_OUTPUT_BYTES: "12000", DSH_HYDRADB_OUTPUT_CHARS: "8000" }, 12000, 8000, 1],
@@ -507,6 +513,7 @@ describe("every hook and command against good answers", { concurrency: 8 }, () =
         const run = await sb.run(["query", "notes"], { env });
         assert.equal(run.code, 0, run.stderr);
         assert.ok(Buffer.byteLength(run.stdout) <= bytes && run.stdout.length <= chars);
+        assert.doesNotMatch(run.stdout, /recall-fixture-token/);
         assert.deepEqual([...run.stdout.matchAll(/^END-NOTE-(\d+)$/gm)].map((match) => +match[1]), Array.from({ length: shown }, (_, i) => i + 1));
         assert.equal([...run.stdout.matchAll(/^Beginning /gm)].length, shown, "all visible results must be complete");
         const disclosure = /\[omitted: (\d+) of 12 results; read the full safe recall at ("[^"]+")\]/.exec(run.stdout);
@@ -519,6 +526,8 @@ describe("every hook and command against good answers", { concurrency: 8 }, () =
         }
         const whole = await fs.readFile(file, "utf8");
         assert.match(whole, /^END-NOTE-12$/m);
+        assert.doesNotMatch(whole, /recall-fixture-token/);
+        assert.match(whole, /Old alias \[REDACTED\]; status verified\./);
         assert.equal([...whole.matchAll(/台/g)].length, 12 * 2500);
         assert.ok(whole.split("\n").every((line) => line.length <= 1800), "Read must be able to page through long lines");
       }

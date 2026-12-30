@@ -206,6 +206,25 @@ test("server Markdown redacts credential columns and unlabelled table values wit
   assert.ok(malformed.includes(`alias: [REDACTED]\nstatus: verified\n\n${FACTS}`));
 });
 
+test("credential values from structured table records are also masked in related facts", () => {
+  const facts = `${FACTS}\nThe old alias was recall-fixture-token; the ledger stayed verified.`;
+  const tableData = { records: [{ status: "verified", bearer_token: "recall-fixture-token", access_key: 123 }] };
+  for (const table of [
+    "| status | alias |\n| --- | --- |\n| verified | recall-fixture-token |",
+    "alias: recall-fixture-token\nstatus: verified"
+  ]) {
+    const block = modelBlock({
+      chunks: [],
+      llm_prompt: `## Table query\n\n${table}\n\nLegacy code: 123\n\n${facts} The report has 123 entries.`,
+      tabular_data: tableData
+    });
+    assert.doesNotMatch(block, /recall-fixture-token/);
+    assert.match(block, /Legacy code: \[REDACTED\]/);
+    assert.ok(block.includes(FACTS));
+    assert.match(block, /The old alias was \[REDACTED\]; the ledger stayed verified\. The report has 123 entries\./);
+  }
+});
+
 test("credential cells and bold credential values are removed from both formatted and fallback results", () => {
   const note = [
     "- **Status:** active · **Password:** camel-fixture · **Owner:** Release team",
@@ -321,9 +340,28 @@ test("an oversized result is not sliced to a partial paragraph even when none fi
 });
 
 test("a section lookalike in the last result does not make a partial result fit", () => {
-  const note = `Start of a stored note.\n\n${SOURCES}${"Stored body. ".repeat(160)}Stored ending.`;
+  const note = `Start of a stored note.\n\nExtra context: an example follows.\n\n${SOURCES}${"Stored body. ".repeat(160)}Stored ending.`;
   const block = modelBlock(serverAnswer([note]), { maxContextChars: 1200 });
   assert.doesNotMatch(block, /Start of a stored note|Stored body|Stored ending|### 1\. Decision 1/);
   assert.ok(block.includes(FACTS));
+  assert.match(block, /\[omitted: 1 of 1 results; query HydraDB for the rest\]/);
+});
+
+test("an unverified result body stays indivisible instead of matching a copy inside a later section", () => {
+  const note = `Start of a different rendering.\n\n${SOURCES}An example from the stored note.\n\n${"Stored body. ".repeat(160)}Stored ending.`;
+  const data = serverAnswer([note], `## Sources\n\nThe documents the results above came from, each listed once.\nShort raw body.\n\n${FACTS}`);
+  data.chunks[0].chunk_content = "Short raw body.";
+  const block = modelBlock(data, { maxContextChars: 1200 });
+  assert.doesNotMatch(block, /Start of a different rendering|Stored body|Stored ending|Short raw body|NICKEL-82/);
+  assert.match(block, /\[omitted: 1 of 1 results; query HydraDB for the rest\]/);
+});
+
+test("a verified body boundary survives normalized line endings and redaction", () => {
+  const note = `**Password:** recall-fixture-secret\n\n${"Stored body. ".repeat(160)}Stored ending.`;
+  const data = serverAnswer([note]);
+  data.llm_prompt = data.llm_prompt.replace("**Original content:**\n", "**Original content:**  \n\n").replaceAll("\n", "\r\n");
+  const block = modelBlock(data, { maxContextChars: 1200 });
+  assert.ok(block.includes(FACTS));
+  assert.doesNotMatch(block, /Stored body|recall-fixture-secret/);
   assert.match(block, /\[omitted: 1 of 1 results; query HydraDB for the rest\]/);
 });

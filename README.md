@@ -82,8 +82,11 @@ want synced workspace knowledge to auto-recall.
   harness's separate model-facing tool result limit when configured. When results
   do not fit, it reports the omission and saves the complete safe text in the
   plugin's private project data directory. Use the harness `read` tool in line
-  ranges on the file named in the block. Long lines in the file are folded for
-  `read`, and files older than a week are cleaned up on subsequent overflow.
+  ranges on the file named in the block. Long lines are folded to at most 1,800
+  characters. For complete recall, keep `tool-fs.readMaxLineLength` at 1,800 or
+  higher (the harness default is 2,000). A lower setting can truncate individual
+  lines even when you page through the file. Files older than a week are cleaned
+  up on subsequent overflow.
 - For scripts, `query --json` keeps the structured results and adds the full
   `<hydradb-context>` block as `additionalContext` when there is context.
   The structured `chunks[].text` previews remain limited to 1,200 characters.

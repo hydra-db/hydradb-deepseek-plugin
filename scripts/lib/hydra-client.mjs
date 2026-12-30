@@ -433,7 +433,6 @@ function redactPromptTables(text, table) {
   const values = new Set((Array.isArray(table?.records) ? table.records : []).flatMap((record) =>
     Object.entries(record ?? {}).flatMap(([key, value]) => isCredentialKey(key) ? cellValues(value) : [])
   ));
-  let matchedTable = false;
   const masked = text.replace(MARKDOWN_TABLE, (markdown, header, divider, rows) => {
     const columns = new Set();
     tableCells(header).forEach((cell, index) => {
@@ -444,7 +443,6 @@ function redactPromptTables(text, table) {
       if (values.has(cellText(cell).replace(/^`|`$/g, ""))) columns.add(index);
     });
     if (!columns.size || !cells.length) return markdown;
-    matchedTable = true;
     return [header, divider, ...cells.map((row) =>
       `|${row.map((cell, index) => columns.has(index) ? " [REDACTED] " : cell).join("|")}|`
     )].join("\n");
@@ -457,9 +455,8 @@ function redactPromptTables(text, table) {
       const literal = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       return body.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${literal}(?![\\p{L}\\p{N}_])`, "gu"), "[REDACTED]");
     }, section);
-  if (matchedTable) return masked;
   const withoutValues = masked.replace(/^## Table query\b[^\n]*(?:\n(?!## )[^\n]*)*/gm, (section) => maskValues(section, true));
-  return withoutValues !== masked ? withoutValues : maskValues(masked, false);
+  return maskValues(withoutValues, false);
 }
 
 function normalizeLlmPrompt(response, chunks) {

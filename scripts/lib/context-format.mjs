@@ -25,16 +25,20 @@ export function serverResultStarts(text, chunks) {
 function serverParts(text, chunks) {
   const starts = serverResultStarts(text, chunks);
   const last = starts.at(-1);
-  const chunkText = chunks[last?.index]?.[fullChunkText]?.split("\n\nExtra context: ", 1)[0];
-  const bodyOffset = chunkText ? text.indexOf(chunkText, last.bodyStart) : -1;
-  const sections = [...text.matchAll(SECTION_HEADER)].filter((section) =>
-    !last ? !chunks.length
-      : section.index < starts[0].offset || (bodyOffset !== -1 && section.index >= bodyOffset + chunkText.length)
+  const chunkText = chunks[last?.index]?.[fullChunkText];
+  const bodyLabel = chunkText && /^\s*\*\*Original content:\*\*[ \t]*\n\s*/.exec(text.slice(last.bodyStart));
+  const bodyStart = bodyLabel ? last.bodyStart + bodyLabel[0].length : -1;
+  const bodyEnd = bodyStart >= 0 && text.startsWith(chunkText, bodyStart) ? bodyStart + chunkText.length : -1;
+  const sections = [...text.matchAll(SECTION_HEADER)];
+  const afterBody = bodyEnd < 0 ? -1 : bodyEnd + /^\s*/.exec(text.slice(bodyEnd))[0].length;
+  const verifiedSection = sections.some((section) => section.index === afterBody);
+  const sectionParts = sections.filter((section) =>
+    !last ? !chunks.length : section.index < starts[0].offset || (verifiedSection && section.index >= afterBody)
   );
   const boundaries = [
     { offset: 0, priority: starts.length ? 0 : 1 },
     ...starts.map((start) => ({ offset: start.offset, result: true, priority: 1 + start.index })),
-    ...sections.map((section) => ({
+    ...sectionParts.map((section) => ({
       offset: section.index,
       priority: section[1] === "Sources" ? Infinity : 0
     }))
